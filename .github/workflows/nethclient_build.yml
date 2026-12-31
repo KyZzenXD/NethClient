@@ -1,6 +1,5 @@
 
 
-
 name: Build NethClient
 
 on:
@@ -17,92 +16,102 @@ jobs:
       - name: Get NethClient source
         uses: actions/checkout@v4
 
-      - name: Apply NethClient branding
-        shell: python
-        run: |
-          import pathlib
-          import base64
-          import json
-
-          root = pathlib.Path(".")
-          assets = root / "packages/oneclient_app/assets"
-          themes = assets / "themes"
-
-          logo_path = assets / "nethclient-logo.png"
-
-          if not logo_path.exists():
-              raise FileNotFoundError(
-                  "Upload nethclient-logo.png to packages/oneclient_app/assets/"
-              )
-
-          # Embed the exact PNG logo inside SVG assets
-          encoded = base64.b64encode(
-              logo_path.read_bytes()
-          ).decode("ascii")
-
-          logo_svg = f'''<svg xmlns="http://www.w3.org/2000/svg"
-          width="512" height="512" viewBox="0 0 512 512">
-          <image width="512" height="512"
-          href="data:image/png;base64,{encoded}"/>
-          </svg>'''
-
-          for filename in [
-              "logo.svg",
-              "icons/icon-logo.svg",
-              "icons/pixel/icon-logo.svg"
-          ]:
-              path = assets / filename
-              path.parent.mkdir(parents=True, exist_ok=True)
-              path.write_text(logo_svg, encoding="utf-8")
-
-          # Red and black theme palette
-          palette = {
-              "light": False,
-              "page": "#080808",
-              "page_elevated": "#310405",
-              "card": "#51000E",
-              "component": "#4D0405",
-              "border": "#550110",
-              "text": "#F5F5F5",
-              "text_secondary": "#981B0E",
-              "accent": "#CC1004"
-          }
-
-          # Update existing dark theme files without
-          # replacing their other configuration fields.
-          for filename in ["dark.json", "minecraft-dark.json"]:
-              path = themes / filename
-              if path.exists():
-                  data = json.loads(path.read_text(encoding="utf-8"))
-                  data["colors"] = palette.copy()
-                  data["name"] = "NethClient Dark"
-                  path.write_text(
-                      json.dumps(data, indent=2),
-                      encoding="utf-8"
-                  )
-
-          # Author metadata
-          (assets / "nethclient-author.txt").write_text(
-              "Author: _KyZzenXD",
-              encoding="utf-8"
-          )
-
-          print("NethClient branding assets created.")
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Build NethClient
-        run: cargo build --release --bin oneclient_app
-
-      - name: Rename executable
+      - name: Find and apply NethClient branding
         shell: pwsh
         run: |
-          Copy-Item target/release/oneclient_app.exe NethClient.exe
+          $app = "packages/oneclient_app"
+
+          if (!(Test-Path $app)) {
+            Write-Host "Searching for oneclient_app..."
+            Get-ChildItem -Path . -Directory -Recurse |
+              Where-Object { $_.Name -eq "oneclient_app" } |
+              Select-Object -First 5 -ExpandProperty FullName
+            throw "oneclient_app folder not found"
+          }
+
+          Write-Host "Searching for logo..."
+
+          $logo = Get-ChildItem -Path $app -File -Recurse |
+            Where-Object {
+              $_.Extension -match '^\.(png|jpg|jpeg|webp)$' -and
+              $_.BaseName -match 'logo'
+            } |
+            Select-Object -First 1
+
+          if (!$logo) {
+            Write-Host "Image files found:"
+            Get-ChildItem -Path $app -File -Recurse |
+              Where-Object {
+                $_.Extension -match '^\.(png|jpg|jpeg|webp)$'
+              } |
+              Select-Object -ExpandProperty FullName
+
+            throw "No logo image found. Make sure its filename contains logo."
+          }
+
+          Write-Host "Logo found: $($logo.FullName)"
+
+          $assets = Join-Path $app "assets"
+          New-Item -ItemType Directory -Force -Path $assets | Out-Null
+
+          Copy-Item $logo.FullName `
+            (Join-Path $assets "nethclient-logo.png") -Force
+
+          Write-Host "Logo copied successfully."
+
+          # Update existing SVG logo files with the PNG
+          $encoded = [Convert]::ToBase64String(
+            [IO.File]::ReadAllBytes(
+              (Join-Path $assets "nethclient-logo.png")
+            )
+          )
+
+          $svg = @"
+          <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+            <image width="512" height="512" href="data:image/png;base64,$encoded"/>
+          </svg>
+          "@
+
+          @(
+            "logo.svg",
+            "icons/icon-logo.svg",
+            "icons/pixel/icon-logo.svg"
+          ) | ForEach-Object {
+            $path = Join-Path $assets $_
+            if (Test-Path $path) {
+              Set-Content -Path $path -Value $svg -Encoding utf8
+            }
+          }
+
+          # Add author credit
+          Set-Content `
+            -Path (Join-Path $assets "nethclient-author.txt") `
+            -Value "Author: _KyZzenXD" `
+            -Encoding utf8
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      - name: Build NethClient
+        run: cargo build --release -p nethlauncher_app
+
+      - name: Find built launcher
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path target/release `
+            -Filter "*.exe" -File |
+            Select-Object -First 1
+
+          if (!$exe) {
+            throw "No launcher EXE was generated."
+          }
+
+          Copy-Item $exe.FullName "./NethClient.exe"
 
       - name: Upload NethClient
         uses: actions/upload-artifact@v4
         with:
           name: NethClient-Windows
           path: NethClient.exe
-          if-no-files-found: error
-
