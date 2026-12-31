@@ -76,10 +76,10 @@ jobs:
                   if not path.is_file():
                       continue
 
-                  if path.suffix not in [
-                      ".rs", ".ftl", ".json", ".toml"
-                  ]:
-                      continue
+                if path.suffix not in [
+    ".ftl", ".json", ".toml"
+]:
+    continue
 
                   try:
                       old = path.read_text(encoding="utf-8")
