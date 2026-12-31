@@ -13,25 +13,24 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - name: Get NethClient source
+      - name: Checkout NethClient
         uses: actions/checkout@v4
 
-      - name: Find and apply NethClient branding
+      - name: Verify project structure
         shell: pwsh
         run: |
-          $app = "packages/oneclient_app"
-
-          if (!(Test-Path $app)) {
-            Write-Host "Searching for oneclient_app..."
-            Get-ChildItem -Path . -Directory -Recurse |
-              Where-Object { $_.Name -eq "oneclient_app" } |
-              Select-Object -First 5 -ExpandProperty FullName
-            throw "oneclient_app folder not found"
+          Write-Host "Checking project..."
+          if (!(Test-Path "Cargo.toml")) {
+            throw "Root Cargo.toml not found. Check repository structure."
           }
 
-          Write-Host "Searching for logo..."
+          cargo metadata --no-deps --format-version 1
 
-          $logo = Get-ChildItem -Path $app -File -Recurse |
+      - name: Find and configure NethClient logo
+        shell: pwsh
+        run: |
+          $logo = Get-ChildItem -Path "packages/oneclient_app" `
+            -File -Recurse |
             Where-Object {
               $_.Extension -match '^\.(png|jpg|jpeg|webp)$' -and
               $_.BaseName -match 'logo'
@@ -39,51 +38,34 @@ jobs:
             Select-Object -First 1
 
           if (!$logo) {
-            Write-Host "Image files found:"
-            Get-ChildItem -Path $app -File -Recurse |
+            Write-Host "Available image files:"
+            Get-ChildItem -Path "packages/oneclient_app" `
+              -File -Recurse |
               Where-Object {
                 $_.Extension -match '^\.(png|jpg|jpeg|webp)$'
               } |
               Select-Object -ExpandProperty FullName
 
-            throw "No logo image found. Make sure its filename contains logo."
+            throw "NethClient logo not found."
           }
 
-          Write-Host "Logo found: $($logo.FullName)"
+          Write-Host "Found logo: $($logo.FullName)"
 
-          $assets = Join-Path $app "assets"
-          New-Item -ItemType Directory -Force -Path $assets | Out-Null
+          $assets = "packages/oneclient_app/assets"
+          New-Item -ItemType Directory -Force -Path $assets |
+            Out-Null
 
-          Copy-Item $logo.FullName `
-            (Join-Path $assets "nethclient-logo.png") -Force
+          $destination = Join-Path $assets "nethclient-logo.png"
 
-          Write-Host "Logo copied successfully."
-
-          # Update existing SVG logo files with the PNG
-          $encoded = [Convert]::ToBase64String(
-            [IO.File]::ReadAllBytes(
-              (Join-Path $assets "nethclient-logo.png")
-            )
-          )
-
-          $svg = @"
-          <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
-            <image width="512" height="512" href="data:image/png;base64,$encoded"/>
-          </svg>
-          "@
-
-          @(
-            "logo.svg",
-            "icons/icon-logo.svg",
-            "icons/pixel/icon-logo.svg"
-          ) | ForEach-Object {
-            $path = Join-Path $assets $_
-            if (Test-Path $path) {
-              Set-Content -Path $path -Value $svg -Encoding utf8
-            }
+          if ($logo.Extension -eq ".png") {
+            Copy-Item $logo.FullName $destination -Force
+          }
+          else {
+            Copy-Item $logo.FullName `
+              (Join-Path $assets $logo.Name) -Force
+            Write-Host "Original image retained; PNG conversion skipped."
           }
 
-          # Add author credit
           Set-Content `
             -Path (Join-Path $assets "nethclient-author.txt") `
             -Value "Author: _KyZzenXD" `
@@ -94,24 +76,67 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Build NethClient
-        run: cargo build --release -p nethlauncher_app
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
 
-      - name: Find built launcher
+      - name: Locate launcher package
+        id: package
         shell: pwsh
         run: |
-          $exe = Get-ChildItem -Path target/release `
+          $metadata = cargo metadata --no-deps --format-version 1 |
+            ConvertFrom-Json
+
+          $packages = @($metadata.packages)
+
+          $app = $packages |
+            Where-Object {
+              $_.name -eq "oneclient_app"
+            } |
+            Select-Object -First 1
+
+          if (!$app) {
+            Write-Host "Available Cargo packages:"
+            $packages | ForEach-Object {
+              Write-Host $_.name
+            }
+            throw "Cargo package oneclient_app was not found."
+          }
+
+          Write-Host "Building package: $($app.name)"
+
+          "package=$($app.name)" >> $env:GITHUB_OUTPUT
+
+      - name: Build NethClient
+        run: cargo build --release -p ${{ steps.package.outputs.package }}
+
+      - name: Find launcher executable
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --no-deps --format-version 1 |
+            ConvertFrom-Json
+
+          $app = $metadata.packages |
+            Where-Object {
+              $_.name -eq "oneclient_app"
+            } |
+            Select-Object -First 1
+
+          $targetDir = Join-Path $PWD "target/release"
+
+          $exe = Get-ChildItem -Path $targetDir `
             -Filter "*.exe" -File |
             Select-Object -First 1
 
           if (!$exe) {
-            throw "No launcher EXE was generated."
+            throw "Build finished but no EXE was found in target/release."
           }
 
-          Copy-Item $exe.FullName "./NethClient.exe"
+          Copy-Item $exe.FullName "./NethClient.exe" -Force
+          Write-Host "Created NethClient.exe"
 
       - name: Upload NethClient
         uses: actions/upload-artifact@v4
         with:
           name: NethClient-Windows
           path: NethClient.exe
+          if-no-files-found: error
