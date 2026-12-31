@@ -1,5 +1,6 @@
 
 
+
 name: Build NethClient
 
 on:
@@ -16,112 +17,79 @@ jobs:
       - name: Get NethClient source
         uses: actions/checkout@v4
 
-      - name: Apply NethClient branding and theme
+      - name: Apply NethClient branding
         shell: python
         run: |
           import pathlib
+          import base64
           import json
-          import re
 
           root = pathlib.Path(".")
           assets = root / "packages/oneclient_app/assets"
           themes = assets / "themes"
 
-          # Ten shades of red + black
-          red = [
-              "#A20204",  # Cherry
-              "#CC1004",  # Scarlet
-              "#AA0309",  # Ruby
-              "#A10318",  # Crimson
-              "#981B0E",  # Brick
-              "#5E030D",  # Wine
-              "#550110",  # Garnet
-              "#51000E",  # Burgundy
-              "#4D0405",  # Mahogany
-              "#310405"   # Oxblood
-          ]
+          logo_path = assets / "nethclient-logo.png"
 
-          # Dark theme
-          dark = {
-              "name": "NethClient Dark",
-              "colors": {
-                  "light": False,
-                  "page": "#080808",
-                  "page_elevated": red[9],
-                  "card": red[7],
-                  "component": red[8],
-                  "border": red[6],
-                  "text": "#F5F5F5",
-                  "text_secondary": red[4],
-                  "accent": red[1]
-              }
-          }
+          if not logo_path.exists():
+              raise FileNotFoundError(
+                  "Upload nethclient-logo.png to packages/oneclient_app/assets/"
+              )
 
-          # Minecraft dark theme
-          minecraft = {
-              "name": "NethClient Minecraft Dark",
-              "radius_scale": 0,
-              "font": "Minecraft",
-              "mono_font": "Minecraft",
-              "pixel_font_size": 10,
-              "pixel_icons": True,
-              "colors": {
-                  "light": False,
-                  "page": "#080808",
-                  "page_elevated": red[8],
-                  "card": red[9],
-                  "component": red[7],
-                  "border": red[5],
-                  "text": "#F5F5F5",
-                  "text_secondary": red[3],
-                  "accent": red[0]
-              }
-          }
+          # Embed the exact PNG logo inside SVG assets
+          encoded = base64.b64encode(
+              logo_path.read_bytes()
+          ).decode("ascii")
 
-          (themes / "dark.json").write_text(
-              json.dumps(dark, indent=2),
-              encoding="utf-8"
-          )
+          logo_svg = f'''<svg xmlns="http://www.w3.org/2000/svg"
+          width="512" height="512" viewBox="0 0 512 512">
+          <image width="512" height="512"
+          href="data:image/png;base64,{encoded}"/>
+          </svg>'''
 
-          (themes / "minecraft-dark.json").write_text(
-              json.dumps(minecraft, indent=2),
-              encoding="utf-8"
-          )
-
-          # Recolour existing logo without replacing its design
           for filename in [
               "logo.svg",
               "icons/icon-logo.svg",
               "icons/pixel/icon-logo.svg"
           ]:
               path = assets / filename
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(logo_svg, encoding="utf-8")
+
+          # Red and black theme palette
+          palette = {
+              "light": False,
+              "page": "#080808",
+              "page_elevated": "#310405",
+              "card": "#51000E",
+              "component": "#4D0405",
+              "border": "#550110",
+              "text": "#F5F5F5",
+              "text_secondary": "#981B0E",
+              "accent": "#CC1004"
+          }
+
+          # Update existing dark theme files without
+          # replacing their other configuration fields.
+          for filename in ["dark.json", "minecraft-dark.json"]:
+              path = themes / filename
               if path.exists():
-                  old = path.read_text(encoding="utf-8")
-                  new = old.replace("#f0141c", "#A20204")
-                  new = new.replace("#F0141C", "#A20204")
-                  path.write_text(new, encoding="utf-8")
+                  data = json.loads(path.read_text(encoding="utf-8"))
+                  data["colors"] = palette.copy()
+                  data["name"] = "NethClient Dark"
+                  path.write_text(
+                      json.dumps(data, indent=2),
+                      encoding="utf-8"
+                  )
 
-          # Update visible translation branding only.
-          # Do not modify Rust source or authentication files.
-          source = root / "packages/oneclient_app/src"
-          for path in source.rglob("*.ftl"):
-              old = path.read_text(encoding="utf-8")
-              new = re.sub(r"\bOneClient\b", "NethClient", old)
-              if new != old:
-                  path.write_text(new, encoding="utf-8")
-
-          # Author credit
+          # Author metadata
           (assets / "nethclient-author.txt").write_text(
               "Author: _KyZzenXD",
               encoding="utf-8"
           )
 
-          print("NethClient branding applied.")
+          print("NethClient branding assets created.")
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable
+      - uses: dtolnay/rust-toolchain@stable
 
       - name: Build NethClient
         run: cargo build --release --bin oneclient_app
@@ -137,3 +105,4 @@ jobs:
           name: NethClient-Windows
           path: NethClient.exe
           if-no-files-found: error
+
