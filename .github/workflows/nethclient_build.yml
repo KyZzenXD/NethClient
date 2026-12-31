@@ -1,0 +1,112 @@
+
+name: Build NethClient
+
+on:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Get NethClient source
+        uses: actions/checkout@v4
+
+      - name: Apply NethClient branding and theme
+        shell: python
+        run: |
+          import pathlib
+          import json
+          import re
+
+          root = pathlib.Path(".")
+          assets = root / "packages/oneclient_app/assets"
+          themes = assets / "themes"
+
+          # NethClient red and black palette
+          palette = {
+              "light": False,
+              "page": "#080808",
+              "page_elevated": "#111111",
+              "card": "#310405",
+              "component": "#4D0405",
+              "border": "#550110",
+              "text": "#F5F5F5",
+              "text_secondary": "#981B0E",
+              "accent": "#CC1004"
+          }
+
+          # Update built-in dark themes
+          for filename in ["dark.json", "minecraft-dark.json"]:
+              path = themes / filename
+              data = json.loads(path.read_text(encoding="utf-8"))
+              data["name"] = (
+                  "NethClient Dark"
+                  if filename == "dark.json"
+                  else "NethClient Minecraft Dark"
+              )
+              data["colors"] = palette.copy()
+              path.write_text(
+                  json.dumps(data, indent=2),
+                  encoding="utf-8"
+              )
+
+          # NethClient logo
+          logo = '''<svg xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 1024 1024" fill="#A20204">
+          <path d="M130 640 385 268H402L625 492 884 155 808 443 640 648H620L394 436 160 655Z"/>
+          <path d="M185 850 397 537 605 715 430 656Z"/>
+          </svg>'''
+
+          for filename in [
+              "logo.svg",
+              "icons/icon-logo.svg",
+              "icons/pixel/icon-logo.svg"
+          ]:
+              path = assets / filename
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(logo, encoding="utf-8")
+
+          # Replace existing branding text
+          for folder in [
+              root / "packages/oneclient_app/src",
+              assets
+          ]:
+              for path in folder.rglob("*"):
+                  if not path.is_file():
+                      continue
+
+                  if path.suffix not in [
+                      ".rs", ".ftl", ".json", ".toml"
+                  ]:
+                      continue
+
+                  try:
+                      old = path.read_text(encoding="utf-8")
+                  except UnicodeDecodeError:
+                      continue
+
+                  new = old.replace("OneClient", "NethClient")
+
+                  if new != old:
+                      path.write_text(new, encoding="utf-8")
+
+          # Author credit
+          (assets / "nethclient-author.txt").write_text(
+              "Author: _KyZzenXD",
+              encoding="utf-8"
+          )
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build NethClient
+        run: cargo build --release -p oneclient_app
+
+      - name: Rename executable
+        shell: bash
+        run: cp target/release/oneclient_app.exe NethClient.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NethClient-Windows
+          path: NethClient.exe
