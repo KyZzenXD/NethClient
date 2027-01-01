@@ -1,4 +1,3 @@
-
 name: Build NethClient
 
 on:
@@ -8,133 +7,77 @@ on:
       - main
     paths:
       - ".github/workflows/nethclient_build.yml"
-      - "packages/oneclient_app/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
+      - "NethClient-combined-dropin.zip"
 
 permissions:
   contents: read
 
 jobs:
-  build-windows:
+  windows:
     name: Build NethClient for Windows
     runs-on: windows-latest
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_TERM_COLOR: always
 
     steps:
-      - name: Checkout repository
+      - name: Checkout NethClient repository
         uses: actions/checkout@v4
+        with:
+          path: mine
 
-      - name: Install Rust
+      - name: Checkout pinned OneLauncher source
+        uses: actions/checkout@v4
+        with:
+          repository: Polyfrost/OneLauncher
+          ref: 3e4040904dd6313ffccbeaeb4be824088ca6c21a
+          path: src
+          fetch-depth: 1
+
+      - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            .
-            packages/oneclient_app
+            src -> src/target
 
-      - name: Apply NethClient branding assets
+      - name: Apply combined NethClient patch
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $repoRoot = $env:GITHUB_WORKSPACE
+          $sourceDir = Join-Path $repoRoot "src"
+          $archive = Join-Path $repoRoot "mine/NethClient-combined-dropin.zip"
 
-          $appDir = Join-Path $env:GITHUB_WORKSPACE "packages/oneclient_app"
-          $assetsDir = Join-Path $appDir "assets"
-          $iconsDir = Join-Path $assetsDir "icons"
-          $pixelDir = Join-Path $iconsDir "pixel"
-
-          if (!(Test-Path $appDir)) {
-            throw "Could not find packages/oneclient_app. Check the repository folder structure."
+          if (!(Test-Path $sourceDir)) {
+            throw "The OneLauncher source checkout was not found."
           }
 
-          New-Item -ItemType Directory -Path $assetsDir -Force | Out-Null
-          New-Item -ItemType Directory -Path $iconsDir -Force | Out-Null
-          New-Item -ItemType Directory -Path $pixelDir -Force | Out-Null
-
-          $fullLogoSource = Join-Path $assetsDir "NETHCLIENT Crimson Tech Logo.png"
-          $appIconSource = Join-Path $iconsDir "Futuristic Neon Red N Emblem.png"
-
-          if (!(Test-Path $fullLogoSource)) {
-            throw "Missing full logo: packages/oneclient_app/assets/NETHCLIENT Crimson Tech Logo.png"
+          if (!(Test-Path $archive)) {
+            throw "Missing NethClient-combined-dropin.zip in the NethClient repository root."
           }
 
-          if (!(Test-Path $appIconSource)) {
-            throw "Missing app icon: packages/oneclient_app/assets/icons/Futuristic Neon Red N Emblem.png"
+          Expand-Archive -LiteralPath $archive -DestinationPath $sourceDir -Force
+
+          Push-Location $sourceDir
+          try {
+            python .\NethClient-combined-patch.py
+            if ($LASTEXITCODE -ne 0) {
+              throw "The combined NethClient patch failed."
+            }
           }
-
-          $fullLogoTarget = Join-Path $assetsDir "nethclient-logo.png"
-          $appIconTarget = Join-Path $iconsDir "nethclient-app-icon.png"
-
-          Copy-Item -LiteralPath $fullLogoSource -Destination $fullLogoTarget -Force
-          Copy-Item -LiteralPath $appIconSource -Destination $appIconTarget -Force
-
-          $fullLogoBase64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($fullLogoTarget))
-
-          $fullLogoSvg = @"
-          <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
-            <image width="1024" height="1024" preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,$fullLogoBase64" xlink:href="data:image/png;base64,$fullLogoBase64"/>
-          </svg>
-          "@
-
-          [IO.File]::WriteAllText((Join-Path $assetsDir "logo.svg"), $fullLogoSvg, [Text.UTF8Encoding]::new($false))
-
-          $iconBase64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($appIconTarget))
-
-          $iconSvg = @"
-          <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 512 512">
-            <image width="512" height="512" preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,$iconBase64" xlink:href="data:image/png;base64,$iconBase64"/>
-          </svg>
-          "@
-
-          [IO.File]::WriteAllText((Join-Path $iconsDir "icon-logo.svg"), $iconSvg, [Text.UTF8Encoding]::new($false))
-          [IO.File]::WriteAllText((Join-Path $pixelDir "icon-logo.svg"), $iconSvg, [Text.UTF8Encoding]::new($false))
-
-          Write-Host "NethClient branding assets installed."
-
-      - name: Find app Cargo package
-        id: cargo-package
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-
-          $metadataJson = cargo metadata --no-deps --format-version 1
-
-          if ($LASTEXITCODE -ne 0) {
-            throw "cargo metadata failed."
+          finally {
+            Pop-Location
           }
-
-          $metadata = $metadataJson | ConvertFrom-Json
-          $manifestPath = (Resolve-Path "packages/oneclient_app/Cargo.toml").Path
-
-          $package = $metadata.packages | Where-Object {
-            [IO.Path]::GetFullPath($_.manifest_path) -eq [IO.Path]::GetFullPath($manifestPath)
-          } | Select-Object -First 1
-
-          if ($null -eq $package) {
-            throw "No Cargo package was found for packages/oneclient_app/Cargo.toml."
-          }
-
-          $binTarget = $package.targets | Where-Object {
-            $_.kind -contains "bin"
-          } | Select-Object -First 1
-
-          if ($null -eq $binTarget) {
-            throw "The app Cargo package has no binary target."
-          }
-
-          "package_name=$($package.name)" >> $env:GITHUB_OUTPUT
-          "binary_name=$($binTarget.name)" >> $env:GITHUB_OUTPUT
-
-          Write-Host "Detected Cargo package: $($package.name)"
-          Write-Host "Detected binary target: $($binTarget.name)"
 
       - name: Build NethClient
         shell: pwsh
+        working-directory: src
         run: |
           $ErrorActionPreference = "Stop"
-
-          cargo build --release --package "${{ steps.cargo-package.outputs.package_name }}"
+          cargo build --release -p oneclient_app
 
           if ($LASTEXITCODE -ne 0) {
             throw "Cargo release build failed."
@@ -144,27 +87,20 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-
-          $binaryName = "${{ steps.cargo-package.outputs.binary_name }}"
-          $builtExe = Join-Path $env:GITHUB_WORKSPACE "target/release/$binaryName.exe"
+          $builtExe = Join-Path $env:GITHUB_WORKSPACE "src/target/release/oneclient_app.exe"
 
           if (!(Test-Path $builtExe)) {
-            throw "Build completed, but the expected executable was not found at $builtExe."
+            throw "The build finished but src/target/release/oneclient_app.exe was not found."
           }
 
           $outputDir = Join-Path $env:GITHUB_WORKSPACE "NethClient-Windows"
-
           New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
 
           Copy-Item -LiteralPath $builtExe -Destination (Join-Path $outputDir "NethClient.exe") -Force
-
-          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "packages/oneclient_app/assets/nethclient-logo.png") -Destination $outputDir -Force
-
-          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "packages/oneclient_app/assets/icons/nethclient-app-icon.png") -Destination $outputDir -Force
 
       - name: Upload NethClient build
         uses: actions/upload-artifact@v4
         with:
           name: NethClient-Windows
-          path: NethClient-Windows/
+          path: NethClient-Windows/NethClient.exe
           if-no-files-found: error
