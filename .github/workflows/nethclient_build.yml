@@ -1,58 +1,264 @@
+
 name: Build NethClient
+
 on: workflow_dispatch
 
 jobs:
   windows:
     runs-on: windows-latest
+
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
     steps:
       - uses: actions/checkout@v4
         with:
           path: mine
+
       - uses: actions/checkout@v4
         with:
           path: src
           repository: Polyfrost/OneLauncher
           ref: 3e4040904dd6313ffccbeaeb4be824088ca6c21a
+
       - name: Add NethClient art
         shell: bash
         run: 7z x -y mine/NethClient-dropin.zip -osrc
+
+      - name: Restore Offline Account Support
+        shell: python
+        run: |
+          from pathlib import Path, PurePosixPath
+          import zipfile
+
+          archive = Path("mine/NethClient-offline-accounts-dropin.zip")
+          if not archive.is_file():
+              raise FileNotFoundError(
+                  "NethClient-offline-accounts-dropin.zip is missing from the repository root."
+              )
+
+          expected = {
+              "packages/oneclient_app/lang/en_us.json",
+              "packages/oneclient_app/src/account_prompt.rs",
+              "packages/oneclient_app/src/components/control_center.rs",
+              "packages/oneclient_app/src/components/lobby/mod.rs",
+              "packages/oneclient_app/src/components/mod.rs",
+              "packages/oneclient_app/src/components/offline_login.rs",
+              "packages/oneclient_app/src/hooks/mod.rs",
+              "packages/oneclient_app/src/hooks/queries/auth.rs",
+              "packages/oneclient_app/src/hooks/queries/mod.rs",
+              "packages/oneclient_app/src/hooks/queries/wardrobe.rs",
+              "packages/oneclient_app/src/view/app/settings/accounts.rs",
+              "packages/oneclient_app/src/view/onboarding/account.rs",
+              "packages/oneclient_auth/src/data.rs",
+              "packages/oneclient_auth/src/lib.rs",
+              "packages/oneclient_auth/src/offline.rs",
+              "packages/oneclient_auth/src/service.rs",
+              "packages/oneclient_auth/src/store.rs",
+              "packages/oneclient_auth/tests/offline.rs",
+              "packages/oneclient_auth/tests/reload.rs",
+              "packages/oneclient_core/examples/launch_game.rs",
+              "packages/oneclient_core/src/sync/http.rs",
+              "packages/oneclient_polyplus/src/api.rs",
+              "packages/oneclient_polyplus/src/instances.rs",
+              "packages/oneclient_polyplus/src/lib.rs",
+          }
+
+          restored = set()
+          destination = Path("src")
+
+          with zipfile.ZipFile(archive, "r") as z:
+              for info in z.infolist():
+                  if info.is_dir():
+                      continue
+
+                  parts = PurePosixPath(
+                      info.filename.replace("\\", "/")
+                  ).parts
+
+                  if "packages" not in parts:
+                      continue
+
+                  index = parts.index("packages")
+                  relative = "/".join(parts[index:])
+
+                  if relative not in expected:
+                      continue
+
+                  target = destination.joinpath(*parts[index:])
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(z.read(info))
+                  restored.add(relative)
+
+          missing = sorted(expected - restored)
+
+          if missing:
+              raise RuntimeError(
+                  "Offline-account ZIP is incomplete. Missing files:\n"
+                  + "\n".join(missing)
+              )
+
+          print(f"Successfully restored {len(restored)} offline-account source files.")
+
       - name: NethClient name and logo
         shell: python
         run: |
           import glob, pathlib, re
+
           os_root = pathlib.Path("src/packages/oneclient_app")
+
           def edit(path, old, new):
               text = path.read_bytes().decode("utf-8")
               assert old in text, (str(path), old)
               path.write_bytes(text.replace(old, new).encode("utf-8"))
+
           theme = os_root / "src/theme/mod.rs"
           text = theme.read_bytes().decode("utf-8")
+
           pattern = r'SvgViewer::new\(\(\s*"logo\.svg",.*?\.into_element\(\)'
-          image = ('ImageViewer::new(("neth-wordmark", '
-                   'include_bytes!("../../assets/wordmark.png") as &\'static [u8]))\n'
-                   '\t.width(Size::px(width))\n\t.height(Size::px(height))\n\t.into_element()')
-          text, n = re.subn(pattern, lambda m: image, text, count=1, flags=re.S)
+
+          image = (
+              'ImageViewer::new(("neth-wordmark", '
+              'include_bytes!("../../assets/wordmark.png") as &\'static [u8]))\n'
+              '\t.width(Size::px(width))\n'
+              '\t.height(Size::px(height))\n'
+              '\t.into_element()'
+          )
+
+          text, n = re.subn(
+              pattern,
+              lambda m: image,
+              text,
+              count=1,
+              flags=re.S
+          )
+
           assert n == 1
           theme.write_bytes(text.encode("utf-8"))
+
           edit(theme, '"ONECLIENT"', '"NETHCLIENT"')
           edit(os_root / "build.rs", '"OneClient"', '"NethClient"')
+
+          for p in (os_root / "lang").glob("*.json"):
+              old = p.read_bytes().decode("utf-8")
+              p.write_bytes(
+                  re.sub(r"\bOneClient\b", "NethClient", old).encode("utf-8")
+              )
+
+          nav = os_root / "src/components/navbar/onboarding_navbar.rs"
+          text = nav.read_bytes().decode("utf-8")
+
+          text, n = re.subn(
+              r"\.child\(\s*Icon::new\(IconType::IconLogo\).*?\)\s*(?=\.child\(theme::wordmark)",
+              "",
+              text,
+              flags=re.S
+          )
+
+          assert n == 1
+          nav.write_bytes(text.encode("utf-8"))
+
           for path in glob.glob(str(os_root / "**/*"), recursive=True):
               p = pathlib.Path(path)
+
               if p.suffix not in (".rs", ".ftl"):
                   continue
+
               old = p.read_bytes().decode("utf-8")
+
               if p.suffix == ".rs":
                   new = old.replace('"OneClient"', '"NethClient"')
               else:
                   new = re.sub(r"\bOneClient\b", "NethClient", old)
+
               if new != old:
                   p.write_bytes(new.encode("utf-8"))
+
+      - name: All names, dark red and black
+        shell: python
+        run: |
+          import json, pathlib, re
+
+          base = pathlib.Path("src/packages")
+
+          token = re.compile(
+              r'''//[^\n]*|'(?:\\.|[^\\'\n])'|"(?:\\.|[^"\\])*"''',
+              re.S
+          )
+
+          def fix(m):
+              s = m.group(0)
+
+              if not s.startswith('"') or "Fabric [" in s or "org.polyfrost" in s:
+                  return s
+
+              return re.sub(
+                  r"(?<![./\\_])\bOneClient\b(?![/\\\\_]|\.\w)",
+                  "NethClient",
+                  s
+              )
+
+          for crate in ("oneclient_app", "oneclient_auth", "oneclient_cli"):
+              for p in (base / crate / "src").rglob("*.rs"):
+                  old = p.read_bytes().decode("utf-8")
+                  new = token.sub(fix, old)
+
+                  if new != old:
+                      p.write_bytes(new.encode("utf-8"))
+
+          app = base / "oneclient_app"
+
+          colours = {
+              "light": False,
+              "page": "#07070A",
+              "page_elevated": "#0A090D",
+              "card": "#0F0D12",
+              "component": "#1A1115",
+              "border": "#25171B",
+              "text": "#F3E9EA",
+              "text_secondary": "#8D7A7D",
+              "accent": "#B0101A"
+          }
+
+          for p in (app / "assets/themes").glob("*.json"):
+              theme = json.loads(p.read_text(encoding="utf-8"))
+              theme["colors"].update(colours)
+              p.write_text(json.dumps(theme, indent=2), encoding="utf-8")
+
+          def edit(rel, old, new):
+              p = app / rel
+              text = p.read_bytes().decode("utf-8")
+              assert old in text, (rel, old)
+              p.write_bytes(text.replace(old, new).encode("utf-8"))
+
+          edit(
+              "src/theme/colors.rs",
+              "ACCENT.get().unwrap_or_else(|| palette().accent.rgb())",
+              "(176, 16, 26)"
+          )
+
+          edit(
+              "src/components/charts.rs",
+              "Color::from_rgb(43, 75, 255)",
+              "Color::from_rgb(176, 16, 26)"
+          )
+
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release -p oneclient_app
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src
+          cache-on-failure: true
+
+      - name: Build NethClient
+        run: cargo build --release -p oneclient_app
         working-directory: src
+
       - name: Rename exe
         shell: bash
         run: cp src/target/release/oneclient_app.exe NethClient.exe
+
       - uses: actions/upload-artifact@v4
         with:
           name: NethClient-windows
