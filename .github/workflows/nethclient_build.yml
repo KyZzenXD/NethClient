@@ -1,265 +1,170 @@
 
 name: Build NethClient
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/nethclient_build.yml"
+      - "packages/oneclient_app/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+
+permissions:
+  contents: read
 
 jobs:
-  windows:
+  build-windows:
+    name: Build NethClient for Windows
     runs-on: windows-latest
 
-    env:
-      CARGO_PROFILE_RELEASE_LTO: "off"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
         with:
-          path: mine
+          workspaces: |
+            .
+            packages/oneclient_app
 
-      - uses: actions/checkout@v4
-        with:
-          path: src
-          repository: Polyfrost/OneLauncher
-          ref: 3e4040904dd6313ffccbeaeb4be824088ca6c21a
-
-      - name: Add NethClient art
-        shell: bash
-        run: 7z x -y mine/NethClient-dropin.zip -osrc
-
-      - name: Restore Offline Account Support
-        shell: python
+      - name: Apply NethClient branding assets
+        shell: pwsh
         run: |
-          from pathlib import Path, PurePosixPath
-          import zipfile
+          $ErrorActionPreference = "Stop"
 
-          archive = Path("mine/NethClient-offline-accounts-dropin.zip")
-          if not archive.is_file():
-              raise FileNotFoundError(
-                  "NethClient-offline-accounts-dropin.zip is missing from the repository root."
-              )
+          $appDir = Join-Path $env:GITHUB_WORKSPACE "packages/oneclient_app"
+          $assetsDir = Join-Path $appDir "assets"
+          $iconsDir = Join-Path $assetsDir "icons"
+          $pixelDir = Join-Path $iconsDir "pixel"
 
-          expected = {
-              "packages/oneclient_app/lang/en_us.json",
-              "packages/oneclient_app/src/account_prompt.rs",
-              "packages/oneclient_app/src/components/control_center.rs",
-              "packages/oneclient_app/src/components/lobby/mod.rs",
-              "packages/oneclient_app/src/components/mod.rs",
-              "packages/oneclient_app/src/components/offline_login.rs",
-              "packages/oneclient_app/src/hooks/mod.rs",
-              "packages/oneclient_app/src/hooks/queries/auth.rs",
-              "packages/oneclient_app/src/hooks/queries/mod.rs",
-              "packages/oneclient_app/src/hooks/queries/wardrobe.rs",
-              "packages/oneclient_app/src/view/app/settings/accounts.rs",
-              "packages/oneclient_app/src/view/onboarding/account.rs",
-              "packages/oneclient_auth/src/data.rs",
-              "packages/oneclient_auth/src/lib.rs",
-              "packages/oneclient_auth/src/offline.rs",
-              "packages/oneclient_auth/src/service.rs",
-              "packages/oneclient_auth/src/store.rs",
-              "packages/oneclient_auth/tests/offline.rs",
-              "packages/oneclient_auth/tests/reload.rs",
-              "packages/oneclient_core/examples/launch_game.rs",
-              "packages/oneclient_core/src/sync/http.rs",
-              "packages/oneclient_polyplus/src/api.rs",
-              "packages/oneclient_polyplus/src/instances.rs",
-              "packages/oneclient_polyplus/src/lib.rs",
+          if (!(Test-Path $appDir)) {
+            throw "Could not find packages/oneclient_app. Check the repository folder structure."
           }
 
-          restored = set()
-          destination = Path("src")
+          New-Item -ItemType Directory -Path $assetsDir -Force | Out-Null
+          New-Item -ItemType Directory -Path $iconsDir -Force | Out-Null
+          New-Item -ItemType Directory -Path $pixelDir -Force | Out-Null
 
-          with zipfile.ZipFile(archive, "r") as z:
-              for info in z.infolist():
-                  if info.is_dir():
-                      continue
+          $fullLogoSource = Join-Path $assetsDir "NETHCLIENT Crimson Tech Logo.png"
+          $appIconSource = Join-Path $iconsDir "Futuristic Neon Red N Emblem.png"
 
-                  parts = PurePosixPath(
-                      info.filename.replace("\\", "/")
-                  ).parts
-
-                  if "packages" not in parts:
-                      continue
-
-                  index = parts.index("packages")
-                  relative = "/".join(parts[index:])
-
-                  if relative not in expected:
-                      continue
-
-                  target = destination.joinpath(*parts[index:])
-                  target.parent.mkdir(parents=True, exist_ok=True)
-                  target.write_bytes(z.read(info))
-                  restored.add(relative)
-
-          missing = sorted(expected - restored)
-
-          if missing:
-              raise RuntimeError(
-                  "Offline-account ZIP is incomplete. Missing files:\n"
-                  + "\n".join(missing)
-              )
-
-          print(f"Successfully restored {len(restored)} offline-account source files.")
-
-      - name: NethClient name and logo
-        shell: python
-        run: |
-          import glob, pathlib, re
-
-          os_root = pathlib.Path("src/packages/oneclient_app")
-
-          def edit(path, old, new):
-              text = path.read_bytes().decode("utf-8")
-              assert old in text, (str(path), old)
-              path.write_bytes(text.replace(old, new).encode("utf-8"))
-
-          theme = os_root / "src/theme/mod.rs"
-          text = theme.read_bytes().decode("utf-8")
-
-          pattern = r'SvgViewer::new\(\(\s*"logo\.svg",.*?\.into_element\(\)'
-
-          image = (
-              'ImageViewer::new(("neth-wordmark", '
-              'include_bytes!("../../assets/wordmark.png") as &\'static [u8]))\n'
-              '\t.width(Size::px(width))\n'
-              '\t.height(Size::px(height))\n'
-              '\t.into_element()'
-          )
-
-          text, n = re.subn(
-              pattern,
-              lambda m: image,
-              text,
-              count=1,
-              flags=re.S
-          )
-
-          assert n == 1
-          theme.write_bytes(text.encode("utf-8"))
-
-          edit(theme, '"ONECLIENT"', '"NETHCLIENT"')
-          edit(os_root / "build.rs", '"OneClient"', '"NethClient"')
-
-          for p in (os_root / "lang").glob("*.json"):
-              old = p.read_bytes().decode("utf-8")
-              p.write_bytes(
-                  re.sub(r"\bOneClient\b", "NethClient", old).encode("utf-8")
-              )
-
-          nav = os_root / "src/components/navbar/onboarding_navbar.rs"
-          text = nav.read_bytes().decode("utf-8")
-
-          text, n = re.subn(
-              r"\.child\(\s*Icon::new\(IconType::IconLogo\).*?\)\s*(?=\.child\(theme::wordmark)",
-              "",
-              text,
-              flags=re.S
-          )
-
-          assert n == 1
-          nav.write_bytes(text.encode("utf-8"))
-
-          for path in glob.glob(str(os_root / "**/*"), recursive=True):
-              p = pathlib.Path(path)
-
-              if p.suffix not in (".rs", ".ftl"):
-                  continue
-
-              old = p.read_bytes().decode("utf-8")
-
-              if p.suffix == ".rs":
-                  new = old.replace('"OneClient"', '"NethClient"')
-              else:
-                  new = re.sub(r"\bOneClient\b", "NethClient", old)
-
-              if new != old:
-                  p.write_bytes(new.encode("utf-8"))
-
-      - name: All names, dark red and black
-        shell: python
-        run: |
-          import json, pathlib, re
-
-          base = pathlib.Path("src/packages")
-
-          token = re.compile(
-              r'''//[^\n]*|'(?:\\.|[^\\'\n])'|"(?:\\.|[^"\\])*"''',
-              re.S
-          )
-
-          def fix(m):
-              s = m.group(0)
-
-              if not s.startswith('"') or "Fabric [" in s or "org.polyfrost" in s:
-                  return s
-
-              return re.sub(
-                  r"(?<![./\\_])\bOneClient\b(?![/\\\\_]|\.\w)",
-                  "NethClient",
-                  s
-              )
-
-          for crate in ("oneclient_app", "oneclient_auth", "oneclient_cli"):
-              for p in (base / crate / "src").rglob("*.rs"):
-                  old = p.read_bytes().decode("utf-8")
-                  new = token.sub(fix, old)
-
-                  if new != old:
-                      p.write_bytes(new.encode("utf-8"))
-
-          app = base / "oneclient_app"
-
-          colours = {
-              "light": False,
-              "page": "#07070A",
-              "page_elevated": "#0A090D",
-              "card": "#0F0D12",
-              "component": "#1A1115",
-              "border": "#25171B",
-              "text": "#F3E9EA",
-              "text_secondary": "#8D7A7D",
-              "accent": "#B0101A"
+          if (!(Test-Path $fullLogoSource)) {
+            throw "Missing full logo: packages/oneclient_app/assets/NETHCLIENT Crimson Tech Logo.png"
           }
 
-          for p in (app / "assets/themes").glob("*.json"):
-              theme = json.loads(p.read_text(encoding="utf-8"))
-              theme["colors"].update(colours)
-              p.write_text(json.dumps(theme, indent=2), encoding="utf-8")
+          if (!(Test-Path $appIconSource)) {
+            throw "Missing app icon: packages/oneclient_app/assets/icons/Futuristic Neon Red N Emblem.png"
+          }
 
-          def edit(rel, old, new):
-              p = app / rel
-              text = p.read_bytes().decode("utf-8")
-              assert old in text, (rel, old)
-              p.write_bytes(text.replace(old, new).encode("utf-8"))
+          $fullLogoTarget = Join-Path $assetsDir "nethclient-logo.png"
+          $appIconTarget = Join-Path $iconsDir "nethclient-app-icon.png"
 
-          edit(
-              "src/theme/colors.rs",
-              "ACCENT.get().unwrap_or_else(|| palette().accent.rgb())",
-              "(176, 16, 26)"
-          )
+          Copy-Item -LiteralPath $fullLogoSource -Destination $fullLogoTarget -Force
+          Copy-Item -LiteralPath $appIconSource -Destination $appIconTarget -Force
 
-          edit(
-              "src/components/charts.rs",
-              "Color::from_rgb(43, 75, 255)",
-              "Color::from_rgb(176, 16, 26)"
-          )
+          $fullLogoBase64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($fullLogoTarget))
 
-      - uses: dtolnay/rust-toolchain@stable
+          $fullLogoSvg = @"
+          <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+            <image width="1024" height="1024" preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,$fullLogoBase64" xlink:href="data:image/png;base64,$fullLogoBase64"/>
+          </svg>
+          "@
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src
-          cache-on-failure: true
+          [IO.File]::WriteAllText((Join-Path $assetsDir "logo.svg"), $fullLogoSvg, [Text.UTF8Encoding]::new($false))
+
+          $iconBase64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($appIconTarget))
+
+          $iconSvg = @"
+          <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 512 512">
+            <image width="512" height="512" preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,$iconBase64" xlink:href="data:image/png;base64,$iconBase64"/>
+          </svg>
+          "@
+
+          [IO.File]::WriteAllText((Join-Path $iconsDir "icon-logo.svg"), $iconSvg, [Text.UTF8Encoding]::new($false))
+          [IO.File]::WriteAllText((Join-Path $pixelDir "icon-logo.svg"), $iconSvg, [Text.UTF8Encoding]::new($false))
+
+          Write-Host "NethClient branding assets installed."
+
+      - name: Find app Cargo package
+        id: cargo-package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $metadataJson = cargo metadata --no-deps --format-version 1
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "cargo metadata failed."
+          }
+
+          $metadata = $metadataJson | ConvertFrom-Json
+          $manifestPath = (Resolve-Path "packages/oneclient_app/Cargo.toml").Path
+
+          $package = $metadata.packages | Where-Object {
+            [IO.Path]::GetFullPath($_.manifest_path) -eq [IO.Path]::GetFullPath($manifestPath)
+          } | Select-Object -First 1
+
+          if ($null -eq $package) {
+            throw "No Cargo package was found for packages/oneclient_app/Cargo.toml."
+          }
+
+          $binTarget = $package.targets | Where-Object {
+            $_.kind -contains "bin"
+          } | Select-Object -First 1
+
+          if ($null -eq $binTarget) {
+            throw "The app Cargo package has no binary target."
+          }
+
+          "package_name=$($package.name)" >> $env:GITHUB_OUTPUT
+          "binary_name=$($binTarget.name)" >> $env:GITHUB_OUTPUT
+
+          Write-Host "Detected Cargo package: $($package.name)"
+          Write-Host "Detected binary target: $($binTarget.name)"
 
       - name: Build NethClient
-        run: cargo build --release -p oneclient_app
-        working-directory: src
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
 
-      - name: Rename exe
-        shell: bash
-        run: cp src/target/release/oneclient_app.exe NethClient.exe
+          cargo build --release --package "${{ steps.cargo-package.outputs.package_name }}"
 
-      - uses: actions/upload-artifact@v4
+          if ($LASTEXITCODE -ne 0) {
+            throw "Cargo release build failed."
+          }
+
+      - name: Prepare NethClient executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $binaryName = "${{ steps.cargo-package.outputs.binary_name }}"
+          $builtExe = Join-Path $env:GITHUB_WORKSPACE "target/release/$binaryName.exe"
+
+          if (!(Test-Path $builtExe)) {
+            throw "Build completed, but the expected executable was not found at $builtExe."
+          }
+
+          $outputDir = Join-Path $env:GITHUB_WORKSPACE "NethClient-Windows"
+
+          New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
+
+          Copy-Item -LiteralPath $builtExe -Destination (Join-Path $outputDir "NethClient.exe") -Force
+
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "packages/oneclient_app/assets/nethclient-logo.png") -Destination $outputDir -Force
+
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "packages/oneclient_app/assets/icons/nethclient-app-icon.png") -Destination $outputDir -Force
+
+      - name: Upload NethClient build
+        uses: actions/upload-artifact@v4
         with:
-          name: NethClient-windows
-          path: NethClient.exe
+          name: NethClient-Windows
+          path: NethClient-Windows/
+          if-no-files-found: error
