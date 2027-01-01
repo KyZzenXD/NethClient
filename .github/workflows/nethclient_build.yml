@@ -4,139 +4,136 @@ name: Build NethClient
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/nethclient_build.yml"
+      - "packages/oneclient_app/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
 
 permissions:
   contents: read
 
 jobs:
-  windows:
+  build:
+    name: Build NethClient
     runs-on: windows-latest
 
     steps:
-      - name: Checkout NethClient
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify project structure
-        shell: pwsh
-        run: |
-          Write-Host "Checking project..."
-          if (!(Test-Path "Cargo.toml")) {
-            throw "Root Cargo.toml not found. Check repository structure."
-          }
-
-          cargo metadata --no-deps --format-version 1
-
-      - name: Find and configure NethClient logo
-        shell: pwsh
-        run: |
-          $logo = Get-ChildItem -Path "packages/oneclient_app" `
-            -File -Recurse |
-            Where-Object {
-              $_.Extension -match '^\.(png|jpg|jpeg|webp)$' -and
-              $_.BaseName -match 'logo'
-            } |
-            Select-Object -First 1
-
-          if (!$logo) {
-            Write-Host "Available image files:"
-            Get-ChildItem -Path "packages/oneclient_app" `
-              -File -Recurse |
-              Where-Object {
-                $_.Extension -match '^\.(png|jpg|jpeg|webp)$'
-              } |
-              Select-Object -ExpandProperty FullName
-
-            throw "NethClient logo not found."
-          }
-
-          Write-Host "Found logo: $($logo.FullName)"
-
-          $assets = "packages/oneclient_app/assets"
-          New-Item -ItemType Directory -Force -Path $assets |
-            Out-Null
-
-          $destination = Join-Path $assets "nethclient-logo.png"
-
-          if ($logo.Extension -eq ".png") {
-            Copy-Item $logo.FullName $destination -Force
-          }
-          else {
-            Copy-Item $logo.FullName `
-              (Join-Path $assets $logo.Name) -Force
-            Write-Host "Original image retained; PNG conversion skipped."
-          }
-
-          Set-Content `
-            -Path (Join-Path $assets "nethclient-author.txt") `
-            -Value "Author: _KyZzenXD" `
-            -Encoding utf8
-
-      - name: Set up Rust
+      - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable
 
-      - name: Cache Rust build
+      - name: Cache Rust
         uses: Swatinem/rust-cache@v2
 
-      - name: Locate launcher package
-        id: package
+      - name: Set NethClient window title
         shell: pwsh
         run: |
-          $metadata = cargo metadata --no-deps --format-version 1 |
-            ConvertFrom-Json
+          $ErrorActionPreference = "Stop"
 
-          $packages = @($metadata.packages)
+          $constants = "packages/oneclient_app/src/constants.rs"
 
-          $app = $packages |
-            Where-Object {
-              $_.name -eq "oneclient_app"
-            } |
-            Select-Object -First 1
-
-          if (!$app) {
-            Write-Host "Available Cargo packages:"
-            $packages | ForEach-Object {
-              Write-Host $_.name
-            }
-            throw "Cargo package oneclient_app was not found."
+          if (!(Test-Path $constants)) {
+            throw "Could not find $constants"
           }
 
-          Write-Host "Building package: $($app.name)"
+          $content = Get-Content $constants -Raw
 
-          "package=$($app.name)" >> $env:GITHUB_OUTPUT
+          $pattern = '(?m)^(\s*pub const WINDOW_TITLE:\s*&str\s*=\s*)"[^"]*";'
+
+          if ($content -notmatch $pattern) {
+            throw "Could not find WINDOW_TITLE in constants.rs"
+          }
+
+          $content = [regex]::Replace(
+            $content,
+            $pattern,
+            '${1}"NethClient";'
+          )
+
+          Set-Content -Path $constants -Value $content -NoNewline
+
+          $verify = Get-Content $constants -Raw
+
+          if ($verify -notmatch 'pub const WINDOW_TITLE:\s*&str\s*=\s*"NethClient";') {
+            throw "NethClient window title verification failed."
+          }
+
+          Write-Host "Verified window title: NethClient"
+
+      - name: Set installer product branding
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $manifest = "packages/oneclient_app/Cargo.toml"
+
+          if (!(Test-Path $manifest)) {
+            throw "Cargo.toml not found."
+          }
+
+          $content = Get-Content $manifest -Raw
+
+          $content = [regex]::Replace(
+            $content,
+            '(?m)^product-name\s*=\s*"[^"]*"',
+            'product-name = "NethClient"'
+          )
+
+          $content = [regex]::Replace(
+            $content,
+            '(?m)^description\s*=\s*"[^"]*"',
+            'description = "NethClient Minecraft Launcher"'
+          )
+
+          Set-Content -Path $manifest -Value $content -NoNewline
+
+          if ($content -notmatch 'product-name\s*=\s*"NethClient"') {
+            throw "Installer product name was not updated."
+          }
+
+          Write-Host "Verified installer product name: NethClient"
+
+      - name: Verify Cargo package
+        shell: pwsh
+        run: |
+          cargo metadata --no-deps --format-version 1
+          if ($LASTEXITCODE -ne 0) {
+            throw "Cargo metadata verification failed."
+          }
 
       - name: Build NethClient
-        run: cargo build --release -p ${{ steps.package.outputs.package }}
-
-      - name: Find launcher executable
         shell: pwsh
         run: |
-          $metadata = cargo metadata --no-deps --format-version 1 |
-            ConvertFrom-Json
+          cargo build --release --package oneclient_app
 
-          $app = $metadata.packages |
-            Where-Object {
-              $_.name -eq "oneclient_app"
-            } |
-            Select-Object -First 1
-
-          $targetDir = Join-Path $PWD "target/release"
-
-          $exe = Get-ChildItem -Path $targetDir `
-            -Filter "*.exe" -File |
-            Select-Object -First 1
-
-          if (!$exe) {
-            throw "Build finished but no EXE was found in target/release."
+          if ($LASTEXITCODE -ne 0) {
+            throw "NethClient build failed."
           }
 
-          Copy-Item $exe.FullName "./NethClient.exe" -Force
-          Write-Host "Created NethClient.exe"
+      - name: Prepare build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $exe = "target/release/oneclient_app.exe"
+
+          if (!(Test-Path $exe)) {
+            throw "Built executable not found: $exe"
+          }
+
+          New-Item -ItemType Directory -Path "NethClient-Windows" -Force | Out-Null
+
+          Copy-Item $exe "NethClient-Windows/NethClient.exe" -Force
 
       - name: Upload NethClient
         uses: actions/upload-artifact@v4
         with:
           name: NethClient-Windows
-          path: NethClient.exe
+          path: NethClient-Windows/
           if-no-files-found: error
