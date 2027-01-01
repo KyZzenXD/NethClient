@@ -1,6 +1,5 @@
 
 
-
 name: Build NethClient
 
 on:
@@ -69,7 +68,7 @@ jobs:
           (ASSETS / "nethclient-logo.png").write_bytes(full_logo.read_bytes())
           (ASSETS / "icons" / "nethclient-app-icon.png").write_bytes(app_icon.read_bytes())
 
-          # Full launcher wordmark
+          # Main launcher logo
           logo_data = base64.b64encode(full_logo.read_bytes()).decode("ascii")
           (ASSETS / "logo.svg").write_text(
               '<svg xmlns="http://www.w3.org/2000/svg" width="1774" height="887" viewBox="0 0 1774 887">'
@@ -78,7 +77,7 @@ jobs:
               encoding="utf-8",
           )
 
-          # Actual Windows, window and tray icon files
+          # Windows, window and tray icons
           with Image.open(app_icon) as source:
               icon = source.convert("RGBA")
               for size, filename in (
@@ -92,15 +91,9 @@ jobs:
                       (size, size), Image.Resampling.LANCZOS
                   ).save(ICONS / filename)
 
-              icon.resize((256, 256), Image.Resampling.LANCZOS).save(
-                  ICONS / "icon.png"
-              )
-              icon.resize((64, 64), Image.Resampling.LANCZOS).save(
-                  ICONS / "tray.png"
-              )
-              icon.resize((256, 256), Image.Resampling.LANCZOS).save(
-                  ICONS / "StoreLogo.png"
-              )
+              icon.resize((256, 256), Image.Resampling.LANCZOS).save(ICONS / "icon.png")
+              icon.resize((64, 64), Image.Resampling.LANCZOS).save(ICONS / "tray.png")
+              icon.resize((256, 256), Image.Resampling.LANCZOS).save(ICONS / "StoreLogo.png")
               icon.save(
                   ICONS / "icon.ico",
                   format="ICO",
@@ -116,12 +109,8 @@ jobs:
               f'<image width="512" height="512" href="data:image/png;base64,{icon_data}"/>'
               '</svg>'
           )
-          (ASSETS / "icons" / "icon-logo.svg").write_text(
-              icon_svg, encoding="utf-8"
-          )
-          (ASSETS / "icons" / "pixel" / "icon-logo.svg").write_text(
-              icon_svg, encoding="utf-8"
-          )
+          (ASSETS / "icons" / "icon-logo.svg").write_text(icon_svg, encoding="utf-8")
+          (ASSETS / "icons" / "pixel" / "icon-logo.svg").write_text(icon_svg, encoding="utf-8")
 
           # Red and black built-in themes
           palette = {
@@ -172,7 +161,7 @@ jobs:
 
           constants.write_text(text, encoding="utf-8")
 
-          # New home background
+          # Home background
           shell = APP / "src" / "layout" / "app_shell.rs"
           text = shell.read_text(encoding="utf-8")
 
@@ -202,7 +191,7 @@ jobs:
 
           theme_source.write_text(text, encoding="utf-8")
 
-          # Force red accent, even with an older saved accent setting
+          # Force red accent
           main_rs = APP / "src" / "main.rs"
           text = main_rs.read_text(encoding="utf-8")
 
@@ -242,7 +231,7 @@ jobs:
 
           build_rs.write_text(text, encoding="utf-8")
 
-          # Installer branding
+          # Installer metadata
           manifest = APP / "Cargo.toml"
           text = manifest.read_text(encoding="utf-8")
 
@@ -269,7 +258,7 @@ jobs:
 
           manifest.write_text(text, encoding="utf-8")
 
-          # Final verification
+          # Verify branding
           assert 'WINDOW_TITLE: &str = "NethClient"' in constants.read_text(encoding="utf-8")
           assert '"backgrounds/images.jpg"' in shell.read_text(encoding="utf-8")
           assert 'product-name = "NethClient"' in manifest.read_text(encoding="utf-8")
@@ -280,8 +269,8 @@ jobs:
           assert (ASSETS / "icons" / "nethclient-app-icon.png").is_file()
 
           print("NethClient branding applied and verified.")
-
           '@ | Set-Content -Path .github/scripts/apply_nethclient_branding.py -Encoding utf8
+
           python .github/scripts/apply_nethclient_branding.py
           if ($LASTEXITCODE -ne 0) {
             throw "Branding step failed."
@@ -295,7 +284,7 @@ jobs:
             throw "Cargo metadata failed."
           }
 
-      - name: Stage the Microsoft Visual C++ runtime
+      - name: Stage Microsoft Visual C++ runtime
         shell: bash
         run: |
           python distribution/windows/bundle-crt.py --arch x64
@@ -308,6 +297,7 @@ jobs:
           if ($dlls.Count -eq 0) {
             throw "No Microsoft VC++ runtime DLLs were staged."
           }
+
           foreach ($dll in $dlls) {
             $sig = Get-AuthenticodeSignature $dll.FullName
             if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "O=Microsoft Corporation") {
@@ -321,12 +311,30 @@ jobs:
           tool: cargo-packager
           version: 0.11.8
 
+      - name: Compile NethClient executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          cargo build --release --package oneclient_app
+          if ($LASTEXITCODE -ne 0) {
+            throw "NethClient compilation failed."
+          }
+
+          $exe = "target/release/oneclient_app.exe"
+          if (!(Test-Path $exe)) {
+            throw "Compiled executable not found: $exe"
+          }
+
+          Write-Host "Verified compiled executable: $exe"
+
       - name: Build Windows installer
         shell: bash
         env:
           CI: "true"
         run: |
           set -euo pipefail
+          test -f target/release/oneclient_app.exe
           cargo packager --release --formats nsis --verbose
 
       - name: Collect NethClient outputs
@@ -339,8 +347,9 @@ jobs:
 
           $portable = "target/release/oneclient_app.exe"
           if (!(Test-Path $portable)) {
-            throw "The branded app executable was not produced: $portable"
+            throw "Branded app executable was not produced: $portable"
           }
+
           Copy-Item -LiteralPath $portable -Destination "$output/NethClient.exe" -Force
 
           $installer = Get-ChildItem -Path "target/release" -Filter "*-setup.exe" -Recurse |
@@ -348,7 +357,7 @@ jobs:
             Select-Object -First 1
 
           if ($null -eq $installer) {
-            throw "NSIS installer was not produced. Check the cargo-packager output above."
+            throw "NSIS installer was not produced."
           }
 
           Copy-Item -LiteralPath $installer.FullName -Destination "$output/NethClient-Setup.exe" -Force
@@ -363,4 +372,3 @@ jobs:
           path: NethClient-Windows/
           if-no-files-found: error
           retention-days: 14
-
