@@ -1,374 +1,59 @@
-
-
 name: Build NethClient
-
-on:
-  workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/nethclient_build.yml"
-      - "packages/oneclient_app/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-
-permissions:
-  contents: read
+on: workflow_dispatch
 
 jobs:
-  build-windows:
-    name: Build branded NethClient for Windows
+  windows:
     runs-on: windows-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Rust and restore cache
-        uses: ./.github/actions/setup-rust
+      - uses: actions/checkout@v4
         with:
-          restore-cache: true
-          save-cache: true
-
-      - name: Set up Python for icon generation
-        uses: actions/setup-python@v5
+          path: mine
+      - uses: actions/checkout@v4
         with:
-          python-version: "3.12"
-
-      - name: Install image tooling
-        shell: pwsh
-        run: python -m pip install --disable-pip-version-check pillow
-
-      - name: Apply and verify NethClient branding
-        shell: pwsh
-        run: |
-          @'
-          from pathlib import Path
-          import base64
-          import json
-          import re
-          from PIL import Image
-
-          ROOT = Path(__file__).resolve().parents[2]
-          APP = ROOT / "packages" / "oneclient_app"
-          ASSETS = APP / "assets"
-          ICONS = APP / "icons"
-
-          full_logo = ASSETS / "NETHCLIENT Crimson Tech Logo.png"
-          app_icon = ASSETS / "icons" / "Futuristic Neon Red N Emblem.png"
-          background = ASSETS / "backgrounds" / "images.jpg"
-
-          for required in (full_logo, app_icon, background):
-              if not required.is_file():
-                  raise SystemExit(
-                      f"Required branding asset is missing: {required.relative_to(ROOT)}"
-                  )
-
-          (ASSETS / "nethclient-logo.png").write_bytes(full_logo.read_bytes())
-          (ASSETS / "icons" / "nethclient-app-icon.png").write_bytes(app_icon.read_bytes())
-
-          # Main launcher logo
-          logo_data = base64.b64encode(full_logo.read_bytes()).decode("ascii")
-          (ASSETS / "logo.svg").write_text(
-              '<svg xmlns="http://www.w3.org/2000/svg" width="1774" height="887" viewBox="0 0 1774 887">'
-              f'<image width="1774" height="887" href="data:image/png;base64,{logo_data}"/>'
-              '</svg>',
-              encoding="utf-8",
-          )
-
-          # Windows, window and tray icons
-          with Image.open(app_icon) as source:
-              icon = source.convert("RGBA")
-              for size, filename in (
-                  (32, "32x32.png"),
-                  (64, "64x64.png"),
-                  (128, "128x128.png"),
-                  (256, "128x128@2x.png"),
-                  (512, "512x512.png"),
-              ):
-                  icon.resize(
-                      (size, size), Image.Resampling.LANCZOS
-                  ).save(ICONS / filename)
-
-              icon.resize((256, 256), Image.Resampling.LANCZOS).save(ICONS / "icon.png")
-              icon.resize((64, 64), Image.Resampling.LANCZOS).save(ICONS / "tray.png")
-              icon.resize((256, 256), Image.Resampling.LANCZOS).save(ICONS / "StoreLogo.png")
-              icon.save(
-                  ICONS / "icon.ico",
-                  format="ICO",
-                  sizes=[
-                      (16, 16), (24, 24), (32, 32),
-                      (48, 48), (64, 64), (128, 128), (256, 256)
-                  ],
-              )
-
-          icon_data = base64.b64encode(app_icon.read_bytes()).decode("ascii")
-          icon_svg = (
-              '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">'
-              f'<image width="512" height="512" href="data:image/png;base64,{icon_data}"/>'
-              '</svg>'
-          )
-          (ASSETS / "icons" / "icon-logo.svg").write_text(icon_svg, encoding="utf-8")
-          (ASSETS / "icons" / "pixel" / "icon-logo.svg").write_text(icon_svg, encoding="utf-8")
-
-          # Red and black built-in themes
-          palette = {
-              "light": False,
-              "page": "#080808",
-              "page_elevated": "#111111",
-              "card": "#151515",
-              "component": "#1D1D1D",
-              "border": "#550110",
-              "text": "#F5F5F5",
-              "text_secondary": "#A7A7A7",
-              "accent": "#CC1004",
-          }
-
-          for theme_file, name in (
-              (ASSETS / "themes" / "dark.json", "NethClient Dark"),
-              (ASSETS / "themes" / "minecraft-dark.json", "NethClient Pixel Dark"),
-          ):
-              theme = json.loads(theme_file.read_text(encoding="utf-8"))
-              theme["name"] = name
-              theme["colors"] = dict(palette)
-              theme_file.write_text(
-                  json.dumps(theme, indent=2) + "\n",
-                  encoding="utf-8",
-              )
-
-          # Window title and app identity
-          constants = APP / "src" / "constants.rs"
-          text = constants.read_text(encoding="utf-8")
-
-          text, title_count = re.subn(
-              r'pub const WINDOW_TITLE:\s*&str\s*=\s*"[^"]*";',
-              'pub const WINDOW_TITLE: &str = "NethClient";',
-              text,
-              count=1,
-          )
-          text, appid_count = re.subn(
-              r'pub const WINDOW_APP_ID:\s*&str\s*=\s*"[^"]*";',
-              'pub const WINDOW_APP_ID: &str = "nethclient";',
-              text,
-              count=1,
-          )
-
-          if title_count == 0 and 'pub const WINDOW_TITLE: &str = "NethClient";' not in text:
-              raise SystemExit("Could not update WINDOW_TITLE")
-          if appid_count == 0 and 'pub const WINDOW_APP_ID: &str = "nethclient";' not in text:
-              raise SystemExit("Could not update WINDOW_APP_ID")
-
-          constants.write_text(text, encoding="utf-8")
-
-          # Home background
-          shell = APP / "src" / "layout" / "app_shell.rs"
-          text = shell.read_text(encoding="utf-8")
-
-          if '"backgrounds/CavesAndCliffs.jpg"' in text:
-              text = text.replace(
-                  '"backgrounds/CavesAndCliffs.jpg"',
-                  '"backgrounds/images.jpg"',
-                  1,
-              )
-          elif '"backgrounds/images.jpg"' not in text:
-              raise SystemExit("Could not find home background constant")
-
-          shell.write_text(text, encoding="utf-8")
-
-          # Pixel-theme wordmark
-          theme_source = APP / "src" / "theme" / "mod.rs"
-          text = theme_source.read_text(encoding="utf-8")
-
-          if '.text("ONECLIENT")' in text:
-              text = text.replace(
-                  '.text("ONECLIENT")',
-                  '.text("NETHCLIENT")',
-                  1,
-              )
-          elif '.text("NETHCLIENT")' not in text:
-              raise SystemExit("Could not find pixel wordmark")
-
-          theme_source.write_text(text, encoding="utf-8")
-
-          # Force red accent
-          main_rs = APP / "src" / "main.rs"
-          text = main_rs.read_text(encoding="utf-8")
-
-          text, render_count = re.subn(
-              r'theme::colors::apply\(&theme_id, appearance\.accent_color\.as_deref\(\)\);',
-              'theme::colors::apply(&theme_id, Some("#CC1004"));',
-              text,
-              count=1,
-          )
-          text, startup_count = re.subn(
-              r'theme::colors::apply\(&settings\.theme, settings\.accent_color\.as_deref\(\)\);',
-              'theme::colors::apply(&settings.theme, Some("#CC1004"));',
-              text,
-              count=1,
-          )
-
-          if render_count == 0 and 'theme::colors::apply(&theme_id, Some("#CC1004"));' not in text:
-              raise SystemExit("Could not force red render accent")
-          if startup_count == 0 and 'theme::colors::apply(&settings.theme, Some("#CC1004"));' not in text:
-              raise SystemExit("Could not force red startup accent")
-
-          main_rs.write_text(text, encoding="utf-8")
-
-          # Windows executable metadata
-          build_rs = APP / "build.rs"
-          text = build_rs.read_text(encoding="utf-8")
-
-          for old, new in (
-              ('res.set("CompanyName", "princekadian");', 'res.set("CompanyName", "_KyZzenXD");'),
-              ('res.set("ProductName", "OfflineLauncher");', 'res.set("ProductName", "NethClient");'),
-              ('res.set("FileDescription", "OfflineLauncher");', 'res.set("FileDescription", "NethClient Minecraft Launcher");'),
-          ):
-              if old in text:
-                  text = text.replace(old, new, 1)
-              elif new not in text:
-                  raise SystemExit(f"Missing Windows resource setting: {old}")
-
-          build_rs.write_text(text, encoding="utf-8")
-
-          # Installer metadata
-          manifest = APP / "Cargo.toml"
-          text = manifest.read_text(encoding="utf-8")
-
-          text = text.replace(
-              'description = "OneClient Freya App"',
-              'description = "NethClient Minecraft Launcher"',
-              1,
-          )
-          text = text.replace(
-              'product-name = "OfflineLauncher"',
-              'product-name = "NethClient"',
-              1,
-          )
-          text = text.replace(
-              'identifier = "io.github.princekadian.OfflineLauncher"',
-              'identifier = "com.kyzzenxd.nethclient"',
-              1,
-          )
-          text = text.replace(
-              'publisher = "princekadian"',
-              'publisher = "_KyZzenXD"',
-              1,
-          )
-
-          manifest.write_text(text, encoding="utf-8")
-
-          # Verify branding
-          assert 'WINDOW_TITLE: &str = "NethClient"' in constants.read_text(encoding="utf-8")
-          assert '"backgrounds/images.jpg"' in shell.read_text(encoding="utf-8")
-          assert 'product-name = "NethClient"' in manifest.read_text(encoding="utf-8")
-          assert 'res.set("ProductName", "NethClient")' in build_rs.read_text(encoding="utf-8")
-          assert (ICONS / "icon.ico").is_file()
-          assert (ICONS / "128x128.png").is_file()
-          assert (ASSETS / "nethclient-logo.png").is_file()
-          assert (ASSETS / "icons" / "nethclient-app-icon.png").is_file()
-
-          print("NethClient branding applied and verified.")
-          '@ | Set-Content -Path .github/scripts/apply_nethclient_branding.py -Encoding utf8
-
-          python .github/scripts/apply_nethclient_branding.py
-          if ($LASTEXITCODE -ne 0) {
-            throw "Branding step failed."
-          }
-
-      - name: Verify Cargo project
-        shell: pwsh
-        run: |
-          cargo metadata --no-deps --format-version 1
-          if ($LASTEXITCODE -ne 0) {
-            throw "Cargo metadata failed."
-          }
-
-      - name: Stage Microsoft Visual C++ runtime
+          path: src
+          repository: Polyfrost/OneLauncher
+          ref: 3e4040904dd6313ffccbeaeb4be824088ca6c21a
+      - name: Add NethClient art
         shell: bash
+        run: 7z x -y mine/NethClient-dropin.zip -osrc
+      - name: NethClient name and logo
+        shell: python
         run: |
-          python distribution/windows/bundle-crt.py --arch x64
-
-      - name: Verify staged runtime signatures
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $dlls = @(Get-ChildItem "target/crt/*.dll")
-          if ($dlls.Count -eq 0) {
-            throw "No Microsoft VC++ runtime DLLs were staged."
-          }
-
-          foreach ($dll in $dlls) {
-            $sig = Get-AuthenticodeSignature $dll.FullName
-            if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "O=Microsoft Corporation") {
-              throw "Invalid Microsoft signature on $($dll.Name): $($sig.Status)"
-            }
-          }
-
-      - name: Install cargo-packager
-        uses: ./.github/actions/install-cargo-tool
-        with:
-          tool: cargo-packager
-          version: 0.11.8
-
-      - name: Compile NethClient executable
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-
-          cargo build --release --package oneclient_app
-          if ($LASTEXITCODE -ne 0) {
-            throw "NethClient compilation failed."
-          }
-
-          $exe = "target/release/oneclient_app.exe"
-          if (!(Test-Path $exe)) {
-            throw "Compiled executable not found: $exe"
-          }
-
-          Write-Host "Verified compiled executable: $exe"
-
-      - name: Build Windows installer
+          import glob, pathlib, re
+          os_root = pathlib.Path("src/packages/oneclient_app")
+          def edit(path, old, new):
+              text = path.read_bytes().decode("utf-8")
+              assert old in text, (str(path), old)
+              path.write_bytes(text.replace(old, new).encode("utf-8"))
+          theme = os_root / "src/theme/mod.rs"
+          text = theme.read_bytes().decode("utf-8")
+          pattern = r'SvgViewer::new\(\(\s*"logo\.svg",.*?\.into_element\(\)'
+          image = ('ImageViewer::new(("neth-wordmark", '
+                   'include_bytes!("../../assets/wordmark.png") as &\'static [u8]))\n'
+                   '\t.width(Size::px(width))\n\t.height(Size::px(height))\n\t.into_element()')
+          text, n = re.subn(pattern, lambda m: image, text, count=1, flags=re.S)
+          assert n == 1
+          theme.write_bytes(text.encode("utf-8"))
+          edit(theme, '"ONECLIENT"', '"NETHCLIENT"')
+          edit(os_root / "build.rs", '"OneClient"', '"NethClient"')
+          for path in glob.glob(str(os_root / "**/*"), recursive=True):
+              p = pathlib.Path(path)
+              if p.suffix not in (".rs", ".ftl"):
+                  continue
+              old = p.read_bytes().decode("utf-8")
+              if p.suffix == ".rs":
+                  new = old.replace('"OneClient"', '"NethClient"')
+              else:
+                  new = re.sub(r"\bOneClient\b", "NethClient", old)
+              if new != old:
+                  p.write_bytes(new.encode("utf-8"))
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p oneclient_app
+        working-directory: src
+      - name: Rename exe
         shell: bash
-        env:
-          CI: "true"
-        run: |
-          set -euo pipefail
-          test -f target/release/oneclient_app.exe
-          cargo packager --release --formats nsis --verbose
-
-      - name: Collect NethClient outputs
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-
-          $output = "NethClient-Windows"
-          New-Item -ItemType Directory -Path $output -Force | Out-Null
-
-          $portable = "target/release/oneclient_app.exe"
-          if (!(Test-Path $portable)) {
-            throw "Branded app executable was not produced: $portable"
-          }
-
-          Copy-Item -LiteralPath $portable -Destination "$output/NethClient.exe" -Force
-
-          $installer = Get-ChildItem -Path "target/release" -Filter "*-setup.exe" -Recurse |
-            Sort-Object LastWriteTime -Descending |
-            Select-Object -First 1
-
-          if ($null -eq $installer) {
-            throw "NSIS installer was not produced."
-          }
-
-          Copy-Item -LiteralPath $installer.FullName -Destination "$output/NethClient-Setup.exe" -Force
-
-          Write-Host "NethClient outputs:"
-          Get-ChildItem $output | Format-Table Name, Length
-
-      - name: Upload NethClient build
-        uses: actions/upload-artifact@v4
+        run: cp src/target/release/oneclient_app.exe NethClient.exe
+      - uses: actions/upload-artifact@v4
         with:
-          name: NethClient-Windows
-          path: NethClient-Windows/
-          if-no-files-found: error
-          retention-days: 14
+          name: NethClient-windows
+          path: NethClient.exe
